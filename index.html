@@ -79,6 +79,7 @@
 
   .facts { margin-top: 64px; max-width: 46em; border-bottom: 1px solid var(--rule); }
   .facts > div { display: grid; grid-template-columns: minmax(9em, 30%) 1fr; gap: 4px 24px; border-top: 1px solid var(--rule); padding: 14px 0; }
+  .facts > div[hidden] { display: none; }
   .facts dt { font-family: var(--mono); font-size: var(--fs-label); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding-top: .3em; }
   .facts dd { color: var(--ink); }
   .facts dd span { display: block; font-size: var(--fs-small); color: var(--muted); }
@@ -143,13 +144,16 @@
 
     <dl class="facts tnum">
       <div><dt>Seed at NU7</dt><dd id="seed">&hellip;<span>Block subsidy and fees left unclaimed before NU6</span></dd></div>
-      <div><dt>Removed since NU7</dt><dd id="removed">&hellip;<span>60% of every block's fees (ZIP 235)</span></dd></div>
+      <div id="row-removed"><dt>Removed since NU7</dt><dd id="removed">&hellip;<span>60% of every block's fees (ZIP 235), plus voluntary removal in v7 transactions since NU8 (ZIP 233)</span></dd></div>
+      <div id="row-fees" hidden><dt>Fees removed since NU7</dt><dd id="fees">&hellip;<span>60% of every block's fees (ZIP 235)</span></dd></div>
+      <div id="row-voluntary" hidden><dt>Voluntary removal since NU8</dt><dd id="voluntary">&hellip;<span id="voluntary-count">Amounts that senders set in v7 transactions (ZIP 233)</span></dd></div>
       <div><dt>Reissuance</dt><dd>Starts at block 8,939,664<span>A fixed share of the balance each block, on top of the halving schedule (ZIP 237)</span></dd></div>
     </dl>
 
     <p class="note">
       The balance is the NSM Value Balance of <a href="https://zips.z.cash/zip-0237">ZIP 237</a>, as a full node
-      reports it at the tip. Chain data comes from the
+      reports it at the tip. The fee and voluntary totals are sums over indexed transactions, shown when
+      they add up to the balance exactly. Chain data comes from the
       <a href="https://zecblock.com/">zecblock</a> API. The page refreshes every five minutes.
     </p>
     <a class="more" href="https://shieldedlabs.net/nsm/">About the Network Sustainability Mechanism</a>
@@ -187,6 +191,11 @@
   const INITIAL_NSM_VALUE_BALANCE = 36858445520n;
   const NSM_REISSUANCE_HEIGHT = 8939664n;
   const API = "https://api.zecblock.com/v1/network/accounting";
+  // Fee removal since NU7 (ZIP 235) and voluntary removal since NU8 (ZIP 233),
+  // both summed over indexed transactions. Slower than API, so it loads second.
+  const SPLIT_API = API + "/history?period=1d";
+
+  let shown = false;
 
   function zec(zat) {
     const whole = zat / 100000000n;
@@ -205,23 +214,62 @@
     return res.json();
   }
 
-  async function refresh() {
+  // The balance alone, as the node reports it at the tip.
+  function tipView(data) {
+    return { height: BigInt(data.nodeHeight), nsm: BigInt(data.nsmBalanceZat), observedAt: data.observedAt };
+  }
+
+  // The balance with its two sources. Null unless seed + fees + voluntary
+  // equals the balance at the same block, so the rows never show a partial sum.
+  function splitView(data) {
+    const { reserve, totals, zip233 } = data;
+    if (reserve?.balanceZat == null || totals?.feesToNsmZat == null || zip233?.totalZat == null) return null;
+    if (reserve.height !== zip233.throughHeight) return null;
+    const nsm = BigInt(reserve.balanceZat);
+    const fees = BigInt(totals.feesToNsmZat);
+    const voluntary = BigInt(zip233.totalZat);
+    if (INITIAL_NSM_VALUE_BALANCE + fees + voluntary !== nsm) return null;
+    return { height: BigInt(reserve.height), nsm, observedAt: data.observedAt, fees, voluntary,
+      transactions: zip233.transactions, fromHeight: zip233.fromHeight };
+  }
+
+  function render(view) {
+    if (view.height >= NSM_REISSUANCE_HEIGHT) {
+      throw new Error("reissuance has started, and this page does not model it yet.");
+    }
+    const split = view.fees !== undefined;
+    document.getElementById("balance").innerHTML = zec(view.nsm) + " <em>ZEC</em>";
+    setAmount("seed", INITIAL_NSM_VALUE_BALANCE);
+    document.getElementById("row-removed").hidden = split;
+    document.getElementById("row-fees").hidden = !split;
+    document.getElementById("row-voluntary").hidden = !split;
+    if (split) {
+      setAmount("fees", view.fees);
+      setAmount("voluntary", view.voluntary);
+      document.getElementById("voluntary-count").textContent =
+        view.transactions.toLocaleString("en-US") + (view.transactions === 1 ? " v7 transaction" : " v7 transactions") +
+        " with a ZIP 233 amount, from block " + view.fromHeight.toLocaleString("en-US");
+    } else {
+      setAmount("removed", view.nsm - INITIAL_NSM_VALUE_BALANCE);
+    }
+    const time = new Date(view.observedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
     const meta = document.getElementById("meta");
+    meta.className = "lead";
+    meta.textContent = "ZEC removed from circulation and not yet reissued, at block " +
+      Number(view.height).toLocaleString("en-US") + " (" + time + ").";
+    shown = true;
+  }
+
+  async function refresh() {
+    const tip = getJson(API).then(({ data }) => tipView(data));
+    const split = getJson(SPLIT_API).then(({ data }) => splitView(data)).catch(() => null);
+    tip.catch(() => {});
     try {
-      const { data } = await getJson(API);
-      const height = BigInt(data.nodeHeight);
-      if (height >= NSM_REISSUANCE_HEIGHT) {
-        throw new Error("reissuance has started, and this page does not model it yet.");
-      }
-      const nsm = BigInt(data.nsmBalanceZat);
-      document.getElementById("balance").innerHTML = zec(nsm) + " <em>ZEC</em>";
-      setAmount("seed", INITIAL_NSM_VALUE_BALANCE);
-      setAmount("removed", nsm - INITIAL_NSM_VALUE_BALANCE);
-      const time = new Date(data.observedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-      meta.className = "lead";
-      meta.textContent = "ZEC removed from circulation and not yet reissued, at block " +
-        Number(height).toLocaleString("en-US") + " (" + time + ").";
+      // First paint: the balance, without waiting for the split.
+      if (!shown) await tip.then(render, () => {});
+      render(await split || await tip);
     } catch (err) {
+      const meta = document.getElementById("meta");
       meta.className = "lead error";
       meta.textContent = "Could not load the balance: " + err.message;
     }
