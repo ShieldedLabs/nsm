@@ -265,9 +265,10 @@
     const split = getJson(SPLIT_API).then(({ data }) => splitView(data)).catch(() => null);
     tip.catch(() => {});
     try {
-      // First paint: the balance, without waiting for the split.
       if (!shown) await tip.then(render, () => {});
-      render(await split || await tip);
+      const currentTip = await tip;
+      const currentSplit = await split;
+      render(currentSplit?.height === currentTip.height ? currentSplit : currentTip);
     } catch (err) {
       const meta = document.getElementById("meta");
       meta.className = "lead error";
